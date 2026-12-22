@@ -249,7 +249,11 @@ async def ask_claude(prompt: str, cwd: Path, timeout: int) -> dict:
     p = await asyncio.create_subprocess_exec(*cmd, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     out, err = await p.communicate(prompt.encode())
-    return parse_claude(out.decode(errors="replace"), p.returncode)
+    try:
+        return parse_claude(out.decode(errors="replace"), p.returncode)
+    except RuntimeError as e:
+        why = err.decode(errors="replace").strip()[-200:]
+        raise RuntimeError(f"{e}. {why}" if why else str(e)) from None
 
 
 def parse_claude(out: str, code: int = 0) -> dict:
@@ -638,11 +642,31 @@ class Agent:
             wait = [f"{title_of(m.text)} at {datetime.fromtimestamp(d, IST):%d %b %I:%M %p}" for m, d in self.waiting.values()]
             await self.tell(f"{'Paused' if self.paused else 'Running'}. Waiting to answer: {', '.join(wait) or 'nothing'}. "
                             f"Relays open: {len([r for r in self.relays if r not in self.done])}.", phone=False)
+        elif c.startswith("agent ask "):
+            await self.ask(text.strip()[10:].strip())
         elif c == "agent test":
             await self.say("bot", "/test_agent")
         elif c == "agent games":
             self.last_poll, self.opened = 0, set()
         self.wake.set()
+
+    async def ask(self, question: str):
+        """Practice: Claude works on your question exactly as on a real one, but the result only goes to you."""
+        await self.tell("Claude is working on it. Nothing will be sent to the bot or your group.", phone=False)
+        work = Path(tempfile.mkdtemp(prefix="p2-ask-"))
+        work.chmod(0o777)
+        rules = (HERE / "rules.md").read_text(encoding="utf-8") if (HERE / "rules.md").exists() else "(none)"
+        t0 = self.now()
+        try:
+            d = await self.brain(PROMPT.format(
+                owner=OWNER, now=datetime.fromtimestamp(t0, IST).strftime("%A %d %B %Y, %H:%M"), chat="private bot",
+                minutes=SOLVE_TIMEOUT // 60, rules=rules, deadline="", question=question, buttons="none",
+                context="none", files="none", steps="nothing yet"), work, SOLVE_TIMEOUT)
+        except Exception as e:  # noqa: BLE001
+            await self.tell(f"🚨 Claude test failed: {str(e)[:400]}")
+            return
+        await self.tell(f"✅ Claude test worked in {self.now() - t0:.0f} s.\n"
+                        f"Step: {d['action']}\nAnswer: {d['text']}\nWhy: {d['note']}")
 
     async def nightly_test(self):
         """One live /test_agent each evening, 22:30-23:00 IST, so a broken agent is noticed before you sleep."""
