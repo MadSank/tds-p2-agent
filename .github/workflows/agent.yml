@@ -1,0 +1,61 @@
+name: agent
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17,47 * * * *"   # backup: restarts the agent if a run died
+
+# Only one copy at a time: Telegram cancels a login that is used from two places at once.
+concurrency:
+  group: tds-p2-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      READY: ${{ secrets.TG_SESSION != '' && secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        if: env.READY == 'true'
+        run: |
+          pip install -q -r requirements.txt numpy pandas scipy requests beautifulsoup4 pillow
+          sudo npm install -g --silent @anthropic-ai/claude-code
+          sudo useradd --create-home solver
+
+      - name: Run agent
+        if: env.READY == 'true'
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          TG_GROUP: ${{ secrets.TG_GROUP }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          SOLVER_GH_PAT: ${{ secrets.SOLVER_GH_PAT }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          SOLVER_USER: solver
+        run: python agent.py
+
+      - name: Wait a minute after a crash
+        if: failure()
+        run: sleep 60
+
+      - name: Start the next run
+        if: ${{ !cancelled() && env.READY == 'true' && env.RELAUNCH != 'no' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run agent.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
