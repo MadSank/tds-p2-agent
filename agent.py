@@ -713,6 +713,26 @@ class Telegram:
             await m.download_media(file=str(folder) + "/")
 
 
+def is_live(entity) -> bool:
+    """False for the dead copy Telegram keeps when a group is upgraded, and for groups you left."""
+    return not (getattr(entity, "migrated_to", None) or getattr(entity, "deactivated", False)
+                or getattr(entity, "left", False))
+
+
+async def find_group(client, dialogs, want: str, bot_id: int):
+    """The live group with this id or name. If several share the name, the one that has the course bot in it."""
+    found = [d.entity for d in dialogs if d.is_group and want in (str(d.id), d.name) and is_live(d.entity)]
+    if len(found) < 2:
+        return found[0] if found else None
+    for g in found:
+        try:
+            if any(u.id == bot_id for u in await client.get_participants(g, limit=200)):
+                return g
+        except Exception as e:  # noqa: BLE001
+            log.warning("member check failed: %s", type(e).__name__)
+    return None                                       # don't guess: main() tells the owner
+
+
 async def ntfy(text: str):
     topic = os.getenv("NTFY_TOPIC")
     if not topic:
@@ -750,7 +770,7 @@ async def main():
     dialogs = await client.get_dialogs()              # also teaches this fresh session the chat ids
     bot = await client.get_entity(BOT)
     want = os.getenv("TG_GROUP", "").strip()
-    group = next((d.entity for d in dialogs if d.is_group and want in (str(d.id), d.name)), None) if want else None
+    group = await find_group(client, dialogs, want, bot.id) if want else None
     agent = Agent(Telegram(client, bot, group), push=ntfy)
     if want and group is None:
         await agent.tell("⚠️ I can't find your P2 group. Run login.py again to pick it.")
